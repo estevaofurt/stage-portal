@@ -1,0 +1,40 @@
+name: STAGE portal - live verification
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/live-verification.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Verify published institutional page over HTTPS
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          url=https://estevaofurt.github.io/stage-portal/
+          status=$(curl --fail --silent --show-error --location --max-time 20 --retry 3 --output "$tmp/live.html" --write-out '%{http_code}' "$url")
+          test "$status" = 200
+          printf 'Portal HTTPS status: %s\n' "$status"
+          python3 - "$tmp/live.html" <<'PY'
+          import sys
+          from pathlib import Path
+          from html.parser import HTMLParser
+          class Page(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.forbidden=[]
+              def handle_starttag(self, tag, attrs):
+                  if tag in ('script','iframe','audio','video','form','object','embed') or any(k.startswith('on') or k=='src' for k,v in attrs):
+                      self.forbidden.append(tag)
+          s=Path(sys.argv[1]).read_text()
+          p=Page(); p.feed(s)
+          assert all(x in s for x in ('Som, expressão e conhecimento.','Stage Synth','Stage Transcribe','STAGE Academy','em desenvolvimento'))
+          assert not p.forbidden, p.forbidden
+          print('PASS: published institutional content verified over HTTPS; no engine scripts or media.')
+          PY
