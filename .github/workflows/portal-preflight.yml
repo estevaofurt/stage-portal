@@ -1,0 +1,54 @@
+name: STAGE portal - publication preflight
+on:
+  push:
+    branches: [main]
+    paths: ['index.html', '.github/workflows/portal-preflight.yml']
+permissions:
+  contents: read
+jobs:
+  public-page:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Validate static page at immutable commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          curl --fail --silent --show-error --location --max-time 30 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/index.html" -o "$tmp/index.html"
+          python3 - "$tmp/index.html" <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          import sys
+          class Page(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.ids=set()
+                  self.links=[]
+                  self.forbidden=[]
+                  self.h1=0
+              def handle_starttag(self, tag, attrs):
+                  a=dict(attrs)
+                  if 'id' in a:
+                      assert a['id'] not in self.ids, 'duplicate id'
+                      self.ids.add(a['id'])
+                  if tag=='h1': self.h1+=1
+                  if tag=='a': self.links.append(a.get('href',''))
+                  if tag in ('script','iframe','audio','video','form','object','embed') or any(k.startswith('on') or k=='src' for k in a):
+                      self.forbidden.append(tag)
+          text=Path(sys.argv[1]).read_text()
+          p=Page()
+          p.feed(text)
+          assert p.h1==1 and not p.forbidden
+          assert all(h=='./' or h.startswith('#') and h[1:] in p.ids for h in p.links)
+          assert all(x in text for x in ('Stage Synth','Stage Transcribe','STAGE Academy','em desenvolvimento'))
+          assert 'lang="pt-BR"' in text and 'name="viewport"' in text
+          print('PASS: institutional page, local links, no scripts/media/forms or external assets.')
+          PY
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$tmp" >/dev/null 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+          curl --fail --silent --show-error --retry 5 --retry-connrefused http://127.0.0.1:8765/ -o "$tmp/served.html"
+          cmp "$tmp/index.html" "$tmp/served.html"
+          echo 'PASS: static HTTP delivery. Live GitHub Pages activation is separate.'
